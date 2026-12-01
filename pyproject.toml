@@ -1,6 +1,6 @@
 [project]
 name = "pipecat-yonder"
-version = "0.3.0"
+version = "0.3.1"
 description = "The Pipecat voice plugin of Yonder."
 requires-python = ">=3.12"
 dependencies = [
