@@ -1,5 +1,5 @@
 {
   "name": "pipecat",
-  "version": "0.1.0",
-  "description": "Local voice calls for Yonder, built on Pipecat: Parakeet hears, the Yonder brain thinks, Kokoro speaks."
+  "version": "0.2.0",
+  "description": "The Pipecat voice plugin of Yonder: Parakeet hears, the Yonder brain thinks, Kokoro speaks, all on your computer."
 }

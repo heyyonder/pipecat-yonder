@@ -1,8 +1,8 @@
 [project]
 name = "pipecat-yonder"
-version = "0.1.0"
-description = "Local voice calls for Yonder, built on Pipecat."
+version = "0.2.0"
+description = "The Pipecat voice plugin of Yonder."
 requires-python = ">=3.12"
 dependencies = [
-    "pipecat-ai[kokoro,local-smart-turn-v3,runner,silero,webrtc]==1.17.0",
+    "pipecat-ai[kokoro,local-smart-turn-v3,silero,websocket]==1.17.0",
 ]

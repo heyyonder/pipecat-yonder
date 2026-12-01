@@ -1,0 +1,5 @@
+{
+  "name": "Pipecat",
+  "needs": ["uv"],
+  "start": ["uv", "run", "--frozen", "python", "bot.py", "{port}", "{call}"]
+}

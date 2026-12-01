@@ -1,15 +1,16 @@
 ---
 name: pipecat
-description: Start, stop or change the local voice call of Yonder (the pipecat-yonder bot). Use when the user wants to talk to Yonder with local speech, test the Pipecat voice, or change its speech to text model, its voice or its turn taking.
+description: Change or check the Pipecat voice plugin of Yonder (the call with local speech). Use when the user wants to change its speech to text model, its voice, its turn taking or its pipeline, or asks why a Pipecat call fails.
 ---
 
-# Pipecat voice call
+# Pipecat voice plugin
 
-The bot is `bot.py` in the folder of this plugin (`${CLAUDE_PLUGIN_ROOT}`). It hears and speaks on this computer, and the brain of the Yonder bridge thinks.
+The bot is `bot.py` in the folder of this plugin (`${CLAUDE_PLUGIN_ROOT}`). The Yonder bridge starts it for each call with the `start` command of `voice.json`. The user picks it in Settings › Voice › Model, and the model of its brain in Settings › Voice › Brain.
 
-- Start it in a new session, so it keeps running: `cd ${CLAUDE_PLUGIN_ROOT} && uv run bot.py`. Then give the user http://localhost:7860/client. They click Connect and allow the microphone.
-- Stop it: `pkill -f "uv run bot.py"`. Only one bot runs on port 7860.
-- Change the speech to text model with `YONDER_STT`: `parakeet-v3` (default), `parakeet`, `apple`, `whisper`, or a cloud model with its key in `~/.config/yonder/.env`, such as `deepgram`.
-- Change the voice with `KOKORO_VOICE`, such as `af_heart` (default), `af_bella`, `am_michael` or `bf_emma`.
-- For any other change, edit `bot.py`: the pipeline is one list in `run_bot`. Pipecat 1.17 services can replace each part, such as `WhisperSTTServiceMLX` or `PiperTTSService`. Use the 1.17 names (`PipelineWorker`, `WorkerRunner`), not the old names of the examples on the web.
-- The log shows `Heard:` for each turn of the user and `Brain text:` for each answer.
+- Change the speech to text model with `PIPECAT_STT` in `~/.config/yonder/.env`: `parakeet-v3` (default), `parakeet`, `apple`, `whisper`, or a cloud model with its key in `.env`, such as `deepgram`.
+- Change the voice with `PIPECAT_VOICE` in `.env`, such as `af_heart` (default), `af_bella`, `am_michael` or `bf_emma`.
+- The next call uses a change. No restart of the bridge is needed.
+- For any other change, edit `bot.py`: the pipeline is one list in `main`. Pipecat 1.17 services can replace each part, such as `WhisperSTTServiceMLX` or `PiperTTSService`. Use the 1.17 names (`PipelineWorker`, `WorkerRunner`), not the old names of the examples on the web.
+- After a change of `pyproject.toml`, run `uv lock` and `uv sync --project ${CLAUDE_PLUGIN_ROOT}`.
+- The log is `~/.config/yonder/pipecat.log`. It shows `Heard:` for each turn of the user and `Brain text:` for each answer.
+- To check a change in a real call, run `bun bridge/voice-plugin-check.ts` in a checkout of Yonder.

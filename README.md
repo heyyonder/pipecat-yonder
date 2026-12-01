@@ -1,66 +1,83 @@
 # pipecat-yonder
 
-Local voice calls for [Yonder](https://github.com/heyyonder/yonder), built on
-[Pipecat](https://github.com/pipecat-ai/pipecat). The sound stays on your
+The Pipecat voice plugin of [Yonder](https://github.com/heyyonder/yonder),
+built on [Pipecat](https://github.com/pipecat-ai/pipecat) 1.17. Pick it in
+Yonder, and the call button of your phone talks with the sound on your
 computer:
 
 ```
-microphone -> Silero VAD + Smart Turn v3 -> speech to text of the bridge (Parakeet)
-           -> the Claude brain of the bridge, with all the Yonder tools
-           -> Kokoro -> speaker
+the microphone of the phone -> the Yonder bridge -> this bot:
+    Silero VAD and Smart Turn v3 -> speech to text (/dictate of the bridge)
+    -> the brain of Yonder (/brain of the bridge, with the tools of Yonder)
+    -> Kokoro -> the bridge -> the speaker of the phone
 ```
 
-- **Hear:** the `/dictate` endpoint of the Yonder bridge, so each speech to
-  text model of Yonder works: Parakeet, the speech model of Apple,
-  whisper.cpp, or a cloud model with your key.
-- **Think:** the brain of the Claude call of Yonder (`/brain`): a Claude Code
-  session on your Claude plan, with the tools of Yonder.
+- **Hear:** the `/dictate` endpoint of the bridge, so each speech to text
+  model of Yonder works: Parakeet, the speech model of Apple, whisper.cpp,
+  or a cloud model with your key.
+- **Think:** the brain of Yonder: a Claude Code session on your Claude
+  plan, with the tools of Yonder. Settings › Voice › Brain picks Haiku,
+  Sonnet or Opus.
 - **Speak:** Kokoro-82M on the CPU, with the model files of Yonder's Kokoro
   tool (`~/.local/share/kokoro`). With no files, Pipecat downloads them.
-- **Turns:** Pipecat's Silero VAD starts a turn, and Smart Turn v3 decides
-  from the sound when you finished. Talk over the bot to stop it.
+- **Turns:** Silero VAD starts a turn, and Smart Turn v3 decides from the
+  sound when you finished. Talk over the bot to stop it.
+- **News:** a note of Yonder, such as "Agent 12 needs your attention",
+  waits for a natural pause. The bot never speaks over you.
 
-The plan for local voice in Yonder is
-[heyyonder/yonder#32](https://github.com/heyyonder/yonder/issues/32).
+## Install
 
-## Run it
+In Yonder, open Settings › Tools, and tap Install on the Pipecat row. Then
+pick Pipecat in Settings › Voice › Model.
 
-You need macOS with the Yonder bridge running, and
-[uv](https://docs.astral.sh/uv/).
+By hand, with [uv](https://docs.astral.sh/uv/):
 
-1. Run `uv run bot.py`. The first run installs Python 3.12 and Pipecat
-   (about 400 MB).
-2. Open <http://localhost:7860/client>.
-3. Click Connect, and allow the microphone.
+```sh
+git clone https://github.com/heyyonder/pipecat-yonder ~/.config/yonder/plugins/pipecat
+uv sync --frozen --project ~/.config/yonder/plugins/pipecat
+```
+
+## Settings
+
+Put these lines in `~/.config/yonder/.env`. The next call uses them.
+
+| Line | What it sets | Default |
+|---|---|---|
+| `PIPECAT_STT` | The speech to text of the bridge: `parakeet-v3`, `parakeet`, `apple`, `whisper`, or a cloud model with its key in `.env`, such as `deepgram` | `parakeet-v3` |
+| `PIPECAT_VOICE` | The voice of Kokoro, such as `af_bella`, `am_michael` or `bf_emma` | `af_heart` |
+| `KOKORO_DIR` | The folder with `kokoro-v1.0.onnx` and `voices-v1.0.bin` | `~/.local/share/kokoro` |
+
+The log of the bot is `~/.config/yonder/pipecat.log`.
 
 ## Change it
 
-`bot.py` is yours. The settings at its top cover the common changes:
+`bot.py` is yours. The pipeline is one list in `main`. Each part is a
+Pipecat 1.17 service, so you can put in another one, such as
+`WhisperSTTServiceMLX`, `PiperTTSService` or a realtime model. Use the 1.17
+names (`PipelineWorker`, `WorkerRunner`), not the old names of most
+examples on the web.
 
-| Variable | What it sets | Default |
-|---|---|---|
-| `YONDER_STT` | The speech to text model of the bridge: `parakeet-v3`, `parakeet`, `apple`, `whisper`, `deepgram`, `soniox` | `parakeet-v3` |
-| `KOKORO_VOICE` | The voice of Kokoro, such as `af_bella`, `am_michael` or `bf_emma` | `af_heart` |
-| `KOKORO_DIR` | The folder with `kokoro-v1.0.onnx` and `voices-v1.0.bin` | `~/.local/share/kokoro` |
+To check a change in a real call, run `bun bridge/voice-plugin-check.ts`
+in a checkout of Yonder. It speaks a question, sends news while you
+speak, and fails when the bot speaks over you.
 
-Example: `YONDER_STT=apple KOKORO_VOICE=bf_emma uv run bot.py`.
+## How it plugs in
 
-For a bigger change, edit the pipeline in `run_bot`. Each part is a Pipecat
-1.17 service, so you can put in another one, such as `WhisperSTTServiceMLX`,
-`PiperTTSService` or a local LLM with `OpenAILLMService(base_url=...)`.
-
-## As a Yonder plugin
-
-This folder is also a Claude Code plugin with one skill, so the agents of
-Yonder know how to start the bot and change it. Put the folder in
-`~/.config/yonder/plugins/pipecat/` (a clone or a link). Each new agent
-loads it.
+`voice.json` makes this folder a voice plugin of Yonder: the bridge runs
+its `start` command for each call. The
+[voice plugins](https://github.com/heyyonder/yonder/blob/dev/plugins/README.md#voice-plugins)
+section of Yonder tells the format, so you can write your own with any
+framework. The folder is also a Claude Code plugin with one skill, so the
+agents of Yonder know how to change the bot.
 
 ## Limits
 
-- The bot uses the one brain of the bridge. A call from the phone at the
-  same time takes it over.
-- The call runs in the browser of this computer. The phone app does not
-  use it yet (step 5 of the plan).
+- The bridge runs one call at a time, as it runs one brain.
+- The phone sends the sound in HTTP requests, also through the relay. The
+  delay through the relay is not measured.
+- Pipecat has no echo cancellation on the server. The phone uses the echo
+  cancellation of the call, and while the bot speaks, a soft frame of the
+  microphone goes as silence.
 - Parakeet and the speech model of Apple run only on a Mac. On Linux, the
-  bridge hears with Voxtype, or with a cloud model that `YONDER_STT` names.
+  bridge hears with Voxtype, or with a cloud model that `PIPECAT_STT`
+  names.
