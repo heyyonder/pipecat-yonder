@@ -5,10 +5,10 @@ description: Change or check the Pipecat voice plugin of Yonder (the call with l
 
 # Pipecat voice plugin
 
-The bot is `bot.py` in the folder of this plugin (`${CLAUDE_PLUGIN_ROOT}`). The Yonder bridge starts it for each call with the `start` command of `voice.json`. The user picks it in Settings › Voice › Model, and the model of its brain in Settings › Voice › Brain.
+The bot is `bot.py` in the folder of this plugin (`${CLAUDE_PLUGIN_ROOT}`). The Yonder bridge starts it for each call with the `start` command of `voice.json`. The user picks it in Settings › Voice › Model.
 
-- Change the speech to text model with `PIPECAT_STT` in `~/.config/yonder/.env`: `parakeet-v3` (default), `parakeet`, `apple`, `whisper`, or a cloud model with its key in `.env`, such as `deepgram`.
-- Change the voice with `PIPECAT_VOICE` in `.env`, such as `af_heart` (default), `af_bella`, `am_michael` or `bf_emma`.
+- The user changes the voice, the model of the brain, the speech to text model and the folder of the Kokoro files in Settings › Plugins › Pipecat. The rows are in `settings.json` of this folder, and the values are in `~/.config/yonder/config.json` under `plugins.pipecat`: `voice` (such as `af_heart`, the default, or `bf_emma`), `brain` (`haiku`, `sonnet`, the default, or `opus`), `stt` (`parakeet-v3`, the default, `parakeet`, `apple`, `whisper`, or a cloud model with its key in `.env`, such as `deepgram`) and `kokoro_dir`.
+- To change a value for the user, write it into `plugins.pipecat` of `config.json`. The bot gets it as `PIPECAT_VOICE`, `PIPECAT_BRAIN`, `PIPECAT_STT` or `PIPECAT_KOKORO_DIR`.
 - The next call uses a change. No restart of the bridge is needed.
 - For any other change, edit `bot.py`: the pipeline is one list in `main`. Pipecat 1.17 services can replace each part, such as `WhisperSTTServiceMLX` or `PiperTTSService`. Use the 1.17 names (`PipelineWorker`, `WorkerRunner`), not the old names of the examples on the web.
 - After a change of `pyproject.toml`, run `uv lock` and `uv sync --project ${CLAUDE_PLUGIN_ROOT}`.

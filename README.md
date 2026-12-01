@@ -16,7 +16,7 @@ the microphone of the phone -> the Yonder bridge -> this bot:
   model of Yonder works: Parakeet, the speech model of Apple, whisper.cpp,
   or a cloud model with your key.
 - **Think:** the brain of Yonder: a Claude Code session on your Claude
-  plan, with the tools of Yonder. Settings › Voice › Brain picks Haiku,
+  plan, with the tools of Yonder. The Brain row of the plugin picks Haiku,
   Sonnet or Opus.
 - **Speak:** Kokoro-82M on the CPU, with the model files of Yonder's Kokoro
   tool (`~/.local/share/kokoro`). With no files, Pipecat downloads them.
@@ -39,13 +39,21 @@ uv sync --frozen --project ~/.config/yonder/plugins/pipecat
 
 ## Settings
 
-Put these lines in `~/.config/yonder/.env`. The next call uses them.
+In Yonder, open Settings › Plugins › Pipecat. The next call uses a change.
 
-| Line | What it sets | Default |
+| Row | What it sets | Default |
 |---|---|---|
-| `PIPECAT_STT` | The speech to text of the bridge: `parakeet-v3`, `parakeet`, `apple`, `whisper`, or a cloud model with its key in `.env`, such as `deepgram` | `parakeet-v3` |
-| `PIPECAT_VOICE` | The voice of Kokoro, such as `af_bella`, `am_michael` or `bf_emma` | `af_heart` |
-| `KOKORO_DIR` | The folder with `kokoro-v1.0.onnx` and `voices-v1.0.bin` | `~/.local/share/kokoro` |
+| Voice | The voice of Kokoro | Heart (`af_heart`) |
+| Brain | The model that thinks: Haiku, Sonnet or Opus | Sonnet |
+| Speech to text | The speech to text of the bridge: `parakeet-v3`, `parakeet`, `apple`, `whisper`, or a cloud model with its key in `.env`, such as `deepgram` | `parakeet-v3` |
+| Kokoro files | The folder with `kokoro-v1.0.onnx` and `voices-v1.0.bin` | `~/.local/share/kokoro` |
+
+The rows are in `settings.json` of this folder. The bridge gives each
+value to the bot as a variable: `PIPECAT_VOICE`, `PIPECAT_BRAIN`,
+`PIPECAT_STT` and `PIPECAT_KOKORO_DIR`. A line with that name in `~/.config/yonder/.env`
+also works, and the row of the Settings wins.
+
+An install from before the page has no rows. Tap Update on the page.
 
 The log of the bot is `~/.config/yonder/pipecat.log`.
 
@@ -64,10 +72,12 @@ speak, and fails when the bot speaks over you.
 ## How it plugs in
 
 `voice.json` makes this folder a voice plugin of Yonder: the bridge runs
-its `start` command for each call. The
+its `start` command for each call. `settings.json` gives the rows of its
+page in the Settings. The
 [voice plugins](https://github.com/heyyonder/yonder/blob/dev/plugins/README.md#voice-plugins)
 section of Yonder tells the format, so you can write your own with any
-framework. The folder is also a Claude Code plugin with one skill, so the
+framework. That file is the
+[guide for people who build plugins](https://github.com/heyyonder/yonder/blob/dev/plugins/README.md). The folder is also a Claude Code plugin with one skill, so the
 agents of Yonder know how to change the bot.
 
 ## Limits

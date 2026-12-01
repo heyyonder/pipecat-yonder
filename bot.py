@@ -7,7 +7,8 @@ the bridge, and the bridge sends it here over a WebSocket on 127.0.0.1:<port>:
                -> the brain of the call (/brain of the bridge, with the tools of Yonder)
                -> Kokoro -> the speaker of the app
 
-The settings come from the environment: the bridge gives each PIPECAT_ line of ~/.config/yonder/.env.
+The settings come from the environment: the bridge gives the value of each row of settings.json (Settings › Plugins ›
+Pipecat in Yonder) as PIPECAT_<KEY>, and each PIPECAT_ line of ~/.config/yonder/.env.
 """
 
 import asyncio
@@ -63,7 +64,9 @@ STT = os.getenv("PIPECAT_STT", "parakeet-v3")
 # The voice of Kokoro, such as af_heart, af_bella, am_michael or bf_emma.
 VOICE = os.getenv("PIPECAT_VOICE", "af_heart")
 # The Kokoro model files of Yonder's Kokoro tool. With no files, Pipecat downloads them.
-KOKORO = Path(os.getenv("KOKORO_DIR", Path.home() / ".local/share/kokoro"))
+KOKORO = Path(os.getenv("PIPECAT_KOKORO_DIR") or os.getenv("KOKORO_DIR") or Path.home() / ".local/share/kokoro")
+# The model of the brain: "haiku", "sonnet" or "opus". Empty: the bridge picks Sonnet.
+BRAIN = os.getenv("PIPECAT_BRAIN", "")
 # The rates on the WebSocket: the app sends PCM16 at 16 kHz, and gets PCM16 at 24 kHz, the rate of Kokoro.
 IN_RATE, OUT_RATE = 16000, 24000
 
@@ -186,6 +189,13 @@ class YonderBrain(FrameProcessor):
         async with self._http.post(f"{BRIDGE}/brain", json={"call": self.call, **body}, headers=HEADERS) as r:
             return await r.json()
 
+    async def _warm(self):
+        """Starts the brain at the start of the call, so the first answer does not wait. The model counts only here."""
+        try:
+            await self._post({"model": BRAIN} if BRAIN else {})
+        except (aiohttp.ClientError, ValueError) as e:
+            logger.warning(f"/brain: {e}")
+
     async def _tell(self, event: dict):
         await self.push_frame(OutputTransportMessageUrgentFrame(message=event))
 
@@ -253,6 +263,7 @@ class YonderBrain(FrameProcessor):
         if isinstance(frame, StartFrame):
             await self.push_frame(frame, direction)
             self._http = aiohttp.ClientSession()
+            await self._warm()
             self._poll = self.create_task(self._listen())
             self._pump_task = self.create_task(self._pump())
         elif isinstance(frame, NoteFrame):
