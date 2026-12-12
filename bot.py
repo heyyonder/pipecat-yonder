@@ -3,7 +3,7 @@
 The bridge starts this bot for one call, with the start command of voice.json: `uv run bot.py <port> <call>`. The app sends the sound of the microphone to
 the bridge, and the bridge sends it here over a WebSocket on 127.0.0.1:<port>:
 
-    microphone -> Silero VAD + Smart Turn v3 -> speech to text (/dictate of the bridge)
+    microphone -> Silero VAD + Smart Turn v3 -> speech to text (/dictate of the bridge, streamed during the turn)
                -> the brain of the call (/brain of the bridge, with the tools of Yonder)
                -> Kokoro -> the speaker of the app
 
@@ -12,12 +12,16 @@ Pipecat in Yonder) as PIPECAT_<KEY>, and each PIPECAT_ line of ~/.config/yonder/
 """
 
 import asyncio
+import atexit
 import json
 import os
+import re
 import secrets
+import shutil
 import sys
 import time
-from dataclasses import dataclass
+import wave
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import aiohttp
@@ -25,6 +29,7 @@ import numpy as np
 from loguru import logger
 
 from pipecat.audio.vad.silero import SileroVADAnalyzer
+from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
@@ -33,6 +38,7 @@ from pipecat.frames.frames import (
     EndWorkerFrame,
     Frame,
     InputAudioRawFrame,
+    InterimTranscriptionFrame,
     InterruptionFrame,
     LLMContextFrame,
     OutputAudioRawFrame,
@@ -44,7 +50,10 @@ from pipecat.frames.frames import (
     TTSSpeakFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
 )
+from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -53,8 +62,11 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.serializers.base_serializer import FrameSerializer
 from pipecat.services.kokoro.tts import KokoroTTSService
 from pipecat.services.settings import STTSettings
-from pipecat.services.stt_service import SegmentedSTTService
+from pipecat.services.stt_service import STTService
 from pipecat.services.xai.tts import XAITTSService
+from pipecat.turns.user_start import TranscriptionUserTurnStartStrategy
+from pipecat.turns.user_stop import BaseUserTurnStopStrategy
+from pipecat.turns.user_turn_strategies import StrategyMode, UserTurnStrategies, UserTurnStrategiesParams, default_user_turn_stop_strategies
 from pipecat.transports.websocket.server import SingleClientWebsocketServerParams, SingleClientWebsocketServerTransport
 from pipecat.utils.time import time_now_iso8601
 from pipecat.workers.runner import WorkerRunner
@@ -89,6 +101,29 @@ QUIET = {"quiet", "(quiet)", "(quiet).", "quiet."}
 # A natural pause, in seconds: a note of the app goes to the brain only after this time with no words of the user and
 # no voice of the bot.
 PAUSE = 2.0
+# The Silero VAD that starts and stops a turn. Empty keeps the values of Pipecat: confidence 0.7, start_secs 0.2,
+# stop_secs 0.2, min_volume 0.6. A higher confidence or min_volume hears less of the music and the noise of the room,
+# and also less of a soft voice.
+VAD = {k: float(v) for k in ("confidence", "start_secs", "stop_secs", "min_volume") if (v := os.getenv(f"PIPECAT_VAD_{k.upper()}"))}
+# Music or noise keeps the VAD on "speaking", or starts it again right after the user stops, so the turn never ends and
+# the bot never answers. When a turn has words and no new word comes for STALL seconds while the VAD still hears
+# speech, the turn ends with these words (NoiseStop). 0 turns this off. A person who talks gets new words about each second.
+STALL = float(os.getenv("PIPECAT_STALL", "2.0"))
+# The speech to text models that give the text while the user talks. With one of them and STALL, a turn starts with
+# the first word, not with the VAD, so music or noise alone does not open a turn or stop the voice of the bot. One
+# word still starts it, so "stop" still stops the bot.
+STREAMING = STT in {"parakeet-v3", "parakeet", "parakeet-ultra", "apple", "deepgram", "soniox"}
+NOISE = bool(STALL) and STREAMING
+# The sound before the VAD reports speech, which holds the first word: the VAD reports it up to most of a second late.
+PRE = 1.0
+# Silence after the last word, so that the model hears the end of the speech and finishes the last word.
+TAIL = 0.5
+# 1 records each call for a review: the sound that the bot hears (after the gain and the echo gate of the app) and its
+# events, in ~/.config/yonder/pipecat-captures/. Nothing leaves the computer, and nothing plays.
+CAPTURE = os.getenv("PIPECAT_CAPTURE", "") not in ("", "0", "false", "off")
+CAPTURES = Path.home() / ".config/yonder/pipecat-captures"
+# The captures that stay: the newest ones.
+KEEP = 30
 
 
 @dataclass
@@ -122,28 +157,42 @@ class YonderSerializer(FrameSerializer):
         return NoteFrame(text=event["text"]) if event.get("type") == "note" else None
 
 
-async def dictate(http: aiohttp.ClientSession, pcm: bytes) -> str:
-    """The text of one turn of the user: PCM16, mono, 16 kHz, through /dictate of the bridge."""
-    params = {"id": secrets.token_hex(8), "end": "1", "stt": "" if STT == "apple" else STT}
+async def dictate(http: aiohttp.ClientSession, id: str, pcm: bytes, end: bool) -> str:
+    """One part of a turn of the user (PCM16, mono, 16 kHz) to /dictate of the bridge, and the text of the turn so far."""
+    params = {"id": id, "stt": "" if STT == "apple" else STT, **({"end": "1"} if end else {})}
     async with http.post(f"{BRIDGE}/dictate", params=params, data=pcm, headers=HEADERS) as r:
         if r.status != 200:
             raise RuntimeError(f"/dictate: {r.status} {await r.text()}")
         return (await r.json())["text"].strip()
 
 
-class YonderSTT(SegmentedSTTService):
-    """Speech to text with the models of the bridge. The VAD cuts the sound into turns."""
+@dataclass
+class Turn:
+    """The sound of one turn of the user on its way to /dictate, and its text so far."""
 
-    def __init__(self):
-        super().__init__(settings=STTSettings(model=STT, language=None))
+    id: str = field(default_factory=lambda: secrets.token_hex(8))
+    sound: bytearray = field(default_factory=bytearray)  # The sound that did not go yet.
+    text: str = ""
+    changed: float = field(default_factory=time.monotonic)  # When the text changed last.
+    end: bool = False
+    task: asyncio.Task | None = None
 
-    @property
-    def wants_wav_segments(self) -> bool:
-        return False
 
-    @property
-    def segment_sample_rate(self) -> int:
-        return IN_RATE
+class YonderSTT(STTService):
+    """Speech to text with the models of the bridge, streamed: the sound of a turn goes to /dictate in parts of 100 ms
+    while the user talks, so the text is ready when the VAD stops.
+
+    The bot sent each turn whole after the VAD stopped before. Deepgram reads a stream at the speed of speech, so the
+    text then came as late as the turn was long: 2.3 s for "Yes, please." and 5 s for a turn of 5 s. Streamed, the text
+    comes 0.3 s after the end.
+    """
+
+    def __init__(self, capture: "Capture | None"):
+        super().__init__(settings=STTSettings(model=STT, language=None), ttfs_p99_latency=1.0)
+        self._capture = capture
+        self._pre = bytearray()
+        self._turn: Turn | None = None
+        self._http = None
 
     async def start(self, frame: StartFrame):
         await super().start(frame)
@@ -158,10 +207,133 @@ class YonderSTT(SegmentedSTTService):
         await self._http.close()
 
     async def run_stt(self, audio: bytes):
-        text = await dictate(self._http, audio)
-        logger.info(f"Heard: {text!r}")
-        if text:
-            yield TranscriptionFrame(text, self._user_id, time_now_iso8601())
+        # The sound goes to /dictate in _send, not frame by frame.
+        yield None
+
+    async def process_audio_frame(self, frame: InputAudioRawFrame, direction: FrameDirection):
+        if self._turn:
+            self._turn.sound += frame.audio
+        else:
+            self._pre += frame.audio
+            del self._pre[: max(0, len(self._pre) - int(PRE * IN_RATE) * 2)]
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, VADUserStartedSpeakingFrame):
+            self._open(bytes(self._pre))
+            self._pre.clear()
+        elif isinstance(frame, VADUserStoppedSpeakingFrame) and self._turn:
+            self._close(self._turn)
+
+    def _open(self, sound: bytes):
+        if self._turn:
+            self._close(self._turn)
+        self._turn = turn = Turn(sound=bytearray(sound))
+        turn.task = self.create_task(self._send(turn))
+
+    def _close(self, turn: Turn):
+        turn.sound += bytes(int(TAIL * IN_RATE) * 2)
+        turn.end = True
+        if self._turn is turn:
+            self._turn = None
+
+    async def _send(self, turn: Turn):
+        while True:
+            await asyncio.sleep(0.1)
+            end = turn.end
+            part = bytes(turn.sound)
+            turn.sound.clear()
+            if not part and not end:
+                continue
+            try:
+                text = (await dictate(self._http, turn.id, part, end)).strip()
+            except (aiohttp.ClientError, RuntimeError, ValueError) as e:
+                logger.warning(f"/dictate: {e}")
+                if not end:
+                    continue
+                text = turn.text
+            if text != turn.text:
+                turn.text, turn.changed = text, time.monotonic()
+                if not end:
+                    await self.push_frame(InterimTranscriptionFrame(text, self._user_id, time_now_iso8601()))
+            if end:
+                break
+            if STALL and text and time.monotonic() - turn.changed > STALL:
+                # The VAD still hears speech, but the words stopped: music or noise. The words go as a final text, so
+                # that NoiseStop can end the turn, and a new part takes the sound that comes next.
+                logger.info(f"Stall: no new words for {STALL} s while the VAD hears speech")
+                if self._capture:
+                    self._capture.note("stall", text)
+                self._close(turn)
+                self._open(b"")
+        logger.info(f"Heard: {turn.text!r}")
+        if turn.text:
+            frame = TranscriptionFrame(turn.text, self._user_id, time_now_iso8601())
+            frame.finalized = True
+            await self.push_frame(frame)
+
+
+@dataclass
+class NoiseVADStop(VADUserStoppedSpeakingFrame):
+    """The end of the speech for the turn strategies, from NoiseStop. The VAD itself still hears sound."""
+
+
+def words(text: str) -> list[str]:
+    return re.sub(r"[^\w\s]", "", text.lower()).split()
+
+
+class NoiseStop(BaseUserTurnStopStrategy):
+    """Ends a turn of the user when the VAD still hears speech and no new word came for STALL seconds: music or noise
+    in the room. Smart Turn decides only after the VAD stops, so without this the turn waits for the end of the music.
+    A turn with no final text yet waits 1 s more, for the final text of YonderSTT. Noise can seem to say a word and then
+    none, and that turn then ends with no text and gets no answer."""
+
+    def __init__(self, capture: "Capture | None"):
+        super().__init__()
+        self._capture = capture
+        self.aggregator: FrameProcessor | None = None  # The user aggregator, set after it exists.
+        self._vad = False  # The VAD hears speech. It belongs to the user, not to the turn, so a new turn keeps it.
+        self._reset()
+
+    def _reset(self):
+        self._words: list[str] = []
+        self._final = False
+        self._interim = False
+        self._last = time.monotonic()  # When a new word came last.
+        self._done = False
+
+    async def handle_user_turn_started(self):
+        self._reset()
+
+    async def handle_user_turn_stopped(self):
+        self._reset()
+
+    async def process_frame(self, frame: Frame):
+        await super().process_frame(frame)
+        if isinstance(frame, VADUserStartedSpeakingFrame):
+            self._vad = True
+        elif isinstance(frame, VADUserStoppedSpeakingFrame) and not isinstance(frame, NoiseVADStop):
+            self._vad = False
+        elif isinstance(frame, (TranscriptionFrame, InterimTranscriptionFrame)):
+            # A final text with the words of the interim one before it is no new word.
+            new = words(frame.text)
+            if new != self._words:
+                self._words, self._last = new, time.monotonic()
+            self._final = self._final or isinstance(frame, TranscriptionFrame)
+            self._interim = self._interim or isinstance(frame, InterimTranscriptionFrame)
+        elif isinstance(frame, InputAudioRawFrame):
+            # Each frame of sound, about each 100 ms, is a tick of the check.
+            wait = STALL if self._final else STALL + 1.0
+            if (self._final or self._interim) and self._vad and not self._done and time.monotonic() - self._last > wait:
+                self._done = True
+                logger.info(f"NoiseStop: no new word for {STALL} s while the VAD hears speech")
+                if self._capture:
+                    self._capture.note("noise_stop", " ".join(self._words))
+                await self.report_user_turn_stopped()
+                # Pipecat never ends a turn while the VAD hears speech, so the turn strategies get the end of the
+                # speech here. Else the turn and its brain wait for the end of the music.
+                if self.aggregator:
+                    await self.aggregator.queue_frame(NoiseVADStop(stop_secs=STALL))
 
 
 class YonderBrain(FrameProcessor):
@@ -284,6 +456,10 @@ class YonderBrain(FrameProcessor):
             if self._user:
                 self._bot = False
             await self.push_frame(frame, direction)
+        elif isinstance(frame, VADUserStartedSpeakingFrame):
+            # The user can talk before the first word starts the turn (NOISE), so a note waits PAUSE after it too.
+            self._last = time.monotonic()
+            await self.push_frame(frame, direction)
         elif isinstance(frame, (BotStartedSpeakingFrame, BotStoppedSpeakingFrame)):
             self._bot = isinstance(frame, BotStartedSpeakingFrame)
             self._last = time.monotonic()
@@ -295,6 +471,10 @@ class YonderBrain(FrameProcessor):
             if isinstance(text, list):
                 text = " ".join(p.get("text", "") for p in text)
             if text.strip():
+                # The turn is over for the brain. Pipecat ends a turn only after the VAD stops, and music or noise can
+                # keep the VAD on, so the answer must not wait for UserStoppedSpeakingFrame (NoiseStop).
+                self._user = False
+                self._last = time.monotonic()
                 # The words of the user stop the turn of a note that the user did not hear yet, so it goes again later.
                 if self._note:
                     self._notes.insert(0, self._note)
@@ -320,6 +500,86 @@ class YonderBrain(FrameProcessor):
             self._pump_task = None
         if self._http and not self._http.closed:
             await self._http.close()
+
+
+class Capture(BaseObserver):
+    """Records a call for a review of its turns: mic.wav, the sound that the bot hears, and events.jsonl, one line for
+    each event with `t`, the seconds since the start of the call, and `audio`, the seconds of sound so far. The two
+    differ when the sound comes in bursts. `reply` is the time from the end of a turn to the first sound of the bot."""
+
+    def __init__(self, call: str):
+        super().__init__()
+        CAPTURES.mkdir(parents=True, exist_ok=True)
+        for old in sorted(CAPTURES.iterdir())[:-KEEP]:
+            shutil.rmtree(old, ignore_errors=True)
+        self.dir = CAPTURES / f"{time.strftime('%Y%m%d-%H%M%S')}-{call}"
+        self.dir.mkdir()
+        self._wav = wave.open(str(self.dir / "mic.wav"), "wb")
+        self._wav.setnchannels(1)
+        self._wav.setsampwidth(2)
+        self._wav.setframerate(IN_RATE)
+        self._events = (self.dir / "events.jsonl").open("a")
+        self._start = time.monotonic()
+        self._samples = 0
+        self._seen: set[int] = set()
+        self._stopped: float | None = None  # The end of the last turn of the user, until the bot speaks.
+        atexit.register(self.close)
+        # The result of Smart Turn is only in the log of Pipecat.
+        logger.add(lambda m: self.note("smart_turn", m.record["message"].split(": ")[-1]), filter=lambda r: "End of Turn result" in r["message"], format="{message}")
+        logger.info(f"Capture: {self.dir}")
+
+    def note(self, event: str, text: str = "", **more):
+        if self._events.closed:
+            return
+        line = {"t": round(time.monotonic() - self._start, 3), "audio": round(self._samples / IN_RATE, 3), "event": event}
+        self._events.write(json.dumps({**line, **({"text": text} if text else {}), **more}) + "\n")
+        self._events.flush()
+
+    async def on_push_frame(self, data: FramePushed):
+        frame = data.frame
+        # A frame goes through each processor: it counts at its first push.
+        if not data.first_push:
+            return
+        if isinstance(frame, InputAudioRawFrame):
+            if not self._wav._file:
+                return
+            # writeframes fixes the header of the WAV each time, and the flush puts it on the disk, so the file stays
+            # whole when the bridge kills the bot at the end of the call.
+            self._wav.writeframes(frame.audio)
+            self._wav._file.flush()
+            self._samples += len(frame.audio) // 2
+            return
+        names = {
+            VADUserStartedSpeakingFrame: "vad_start",
+            VADUserStoppedSpeakingFrame: "vad_stop",
+            UserStartedSpeakingFrame: "turn_start",
+            UserStoppedSpeakingFrame: "turn_end",
+            InterimTranscriptionFrame: "interim",
+            TranscriptionFrame: "final",
+            TTSSpeakFrame: "brain_text",
+            BotStartedSpeakingFrame: "bot_start",
+            BotStoppedSpeakingFrame: "bot_stop",
+            InterruptionFrame: "interrupt",
+        }
+        event = names.get(type(frame))
+        # A broadcast frame goes both ways as two frames: the second one does not count.
+        if not event or frame.broadcast_sibling_id in self._seen:
+            return
+        self._seen.add(frame.id)
+        more = {}
+        if event == "turn_end":
+            self._stopped = time.monotonic()
+        elif event in ("brain_text", "bot_start") and self._stopped:
+            more["reply" if event == "bot_start" else "brain"] = round(time.monotonic() - self._stopped, 3)
+            if event == "bot_start":
+                self._stopped = None
+        self.note(event, getattr(frame, "text", ""), **more)
+
+    def close(self):
+        if self._wav._file:
+            self._wav.close()
+        if not self._events.closed:
+            self._events.close()
 
 
 def kokoro() -> KokoroTTSService:
@@ -363,12 +623,23 @@ async def main(port: int, call: str):
         port=port,
         params=SingleClientWebsocketServerParams(audio_in_enabled=True, audio_out_enabled=True, serializer=serializer),
     )
-    # The default turn strategies of Pipecat: the VAD starts a turn, and Smart Turn v3 decides when it ends. A turn with
-    # no words, such as a cough, gets no answer.
-    params = LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer(), empty_user_turn=None)
+    # A turn with no words, such as a cough, gets no answer.
+    # With NOISE: the first word starts a turn, and Smart Turn or NoiseStop ends it, the first one that decides. Else
+    # the default turn strategies of Pipecat.
+    capture = Capture(call) if CAPTURE else None
+    noise = NoiseStop(capture) if NOISE else None
+    strategies = UserTurnStrategies(start=[TranscriptionUserTurnStartStrategy()], stop=default_user_turn_stop_strategies() + [noise]) if noise else None
+    params = LLMUserAggregatorParams(
+        vad_analyzer=SileroVADAnalyzer(params=VADParams(**VAD)),
+        empty_user_turn=None,
+        user_turn_strategies=strategies,
+        user_turn_strategies_params=UserTurnStrategiesParams(stop_mode=StrategyMode.FIRST),
+    )
     user, _ = LLMContextAggregatorPair(LLMContext(), user_params=params)
-    pipeline = Pipeline([transport.input(), YonderSTT(), user, YonderBrain(call), tts(), *([Louder()] if TTS == "grok" else []), transport.output()])
-    worker = PipelineWorker(pipeline, params=PipelineParams(audio_in_sample_rate=IN_RATE, audio_out_sample_rate=OUT_RATE))
+    if noise:
+        noise.aggregator = user
+    pipeline = Pipeline([transport.input(), YonderSTT(capture), user, YonderBrain(call), tts(), *([Louder()] if TTS == "grok" else []), transport.output()])
+    worker = PipelineWorker(pipeline, params=PipelineParams(audio_in_sample_rate=IN_RATE, audio_out_sample_rate=OUT_RATE), observers=[capture] if capture else [])
     runner = WorkerRunner(handle_sigint=True)
 
     @transport.event_handler("on_websocket_ready")
