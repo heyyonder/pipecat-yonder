@@ -27,8 +27,11 @@ the microphone of the phone -> the Yonder bridge -> this bot:
 - **Turns:** Silero VAD starts a turn, and Smart Turn v3 decides from the
   sound when you finished. Talk over the bot to stop it.
 - **Music and noise:** music can keep the VAD on "speaking", so Smart Turn
-  never runs. When a turn has words and no new word comes for 2 s while
-  the VAD still hears sound, the turn ends with those words.
+  never runs. When no new word comes for 2 s while the VAD still hears
+  sound, the turn ends with its words. With a model that gives the words
+  while you talk (Parakeet, Apple, Deepgram, Soniox), a turn also starts
+  with the first word, not with the VAD, so music alone does not open a
+  turn or stop the bot.
 - **News:** a note of Yonder, such as "Agent 12 needs your attention",
   waits for a natural pause. The bot never speaks over you.
 
@@ -104,7 +107,10 @@ agents of Yonder know how to change the bot.
 - Pipecat has no noise filter here. Krisp VIVA and ai-coustics need a
   key, and a filter before Deepgram can cost words.
 - Music with words: the speech to text can hear the words of a song as
-  new words, and then the turn waits for the song to pause.
+  new words. Then the turn waits for the song to pause, or a few words of
+  the song go to the brain as a turn. A word that loud noise seems to say
+  can hold an answer for about 4 s.
+- In music, the news of the agents waits for a quiet moment.
 - Pipecat has no echo cancellation on the server. The phone uses the echo
   cancellation of the call, and while the bot speaks, a soft frame of the
   microphone goes as silence.
