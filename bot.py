@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import aiohttp
+import numpy as np
 from loguru import logger
 
 from pipecat.audio.vad.silero import SileroVADAnalyzer
@@ -53,6 +54,7 @@ from pipecat.serializers.base_serializer import FrameSerializer
 from pipecat.services.kokoro.tts import KokoroTTSService
 from pipecat.services.settings import STTSettings
 from pipecat.services.stt_service import SegmentedSTTService
+from pipecat.services.xai.tts import XAITTSService
 from pipecat.transports.websocket.server import SingleClientWebsocketServerParams, SingleClientWebsocketServerTransport
 from pipecat.utils.time import time_now_iso8601
 from pipecat.workers.runner import WorkerRunner
@@ -65,6 +67,13 @@ STT = os.getenv("PIPECAT_STT", "parakeet-v3")
 VOICE = os.getenv("PIPECAT_VOICE", "af_heart")
 # The Kokoro model files of Yonder's Kokoro tool. With no files, Pipecat downloads them.
 KOKORO = Path(os.getenv("PIPECAT_KOKORO_DIR") or os.getenv("KOKORO_DIR") or Path.home() / ".local/share/kokoro")
+# The voice of the bot: "kokoro" (on this computer) or "grok" (the text to speech of xAI, with XAI_API_KEY in .env).
+TTS = os.getenv("PIPECAT_TTS", "kokoro")
+# The Grok voice: Liora, the voice of the Grok call of Yonder (GROK_VOICES in src/voice.ts of Yonder).
+GROK_VOICE = os.getenv("PIPECAT_GROK_VOICE", "liora")
+# The text to speech of xAI is 2.7 dB softer than the Grok call (RMS -21.7 against -19.0 dBFS for Liora), so the bot
+# raises it by 3 dB. The peaks of Liora are at -4.6 dBFS, so a sample clips only past the clamp.
+GROK_GAIN = 1.4
 # The model of the brain: "haiku", "sonnet" or "opus". Empty: the bridge picks Sonnet.
 BRAIN = os.getenv("PIPECAT_BRAIN", "")
 # The rates on the WebSocket: the app sends PCM16 at 16 kHz, and gets PCM16 at 24 kHz, the rate of Kokoro.
@@ -319,6 +328,34 @@ def kokoro() -> KokoroTTSService:
     return KokoroTTSService(settings=KokoroTTSService.Settings(voice=VOICE), **files)
 
 
+def xai_key() -> str:
+    """XAI_API_KEY of ~/.config/yonder/.env. The bridge gives the bot only the PIPECAT_ lines of that file."""
+    env = Path.home() / ".config/yonder/.env"
+    lines = env.read_text().splitlines() if env.exists() else []
+    found = [l.split("=", 1)[1].strip().strip("'\"") for l in lines if l.startswith("XAI_API_KEY=")]
+    key = os.getenv("XAI_API_KEY") or (found[0] if found else "")
+    if not key:
+        raise RuntimeError("Put XAI_API_KEY=... in ~/.config/yonder/.env for the Grok voice.")
+    return key
+
+
+class Louder(FrameProcessor):
+    """Raises the sound of the Grok voice by GROK_GAIN, as loud as the Grok call."""
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, OutputAudioRawFrame):
+            pcm = np.frombuffer(frame.audio, dtype=np.int16).astype(np.float32) * GROK_GAIN
+            frame.audio = np.clip(pcm, -32768, 32767).astype(np.int16).tobytes()
+        await self.push_frame(frame, direction)
+
+
+def tts():
+    if TTS == "grok":
+        return XAITTSService(api_key=xai_key(), sample_rate=OUT_RATE, settings=XAITTSService.Settings(voice=GROK_VOICE))
+    return kokoro()
+
+
 async def main(port: int, call: str):
     serializer = YonderSerializer()
     transport = SingleClientWebsocketServerTransport(
@@ -330,7 +367,7 @@ async def main(port: int, call: str):
     # no words, such as a cough, gets no answer.
     params = LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer(), empty_user_turn=None)
     user, _ = LLMContextAggregatorPair(LLMContext(), user_params=params)
-    pipeline = Pipeline([transport.input(), YonderSTT(), user, YonderBrain(call), kokoro(), transport.output()])
+    pipeline = Pipeline([transport.input(), YonderSTT(), user, YonderBrain(call), tts(), *([Louder()] if TTS == "grok" else []), transport.output()])
     worker = PipelineWorker(pipeline, params=PipelineParams(audio_in_sample_rate=IN_RATE, audio_out_sample_rate=OUT_RATE))
     runner = WorkerRunner(handle_sigint=True)
 

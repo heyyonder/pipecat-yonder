@@ -44,13 +44,14 @@ In Yonder, open Settings › Plugins › Pipecat. The next call uses a change.
 | Row | What it sets | Default |
 |---|---|---|
 | Voice | The voice of Kokoro | Heart (`af_heart`) |
+| Text to speech | Kokoro on this computer, or Grok, the voice of xAI, with `XAI_API_KEY` in `.env` | Kokoro |
 | Brain | The model that thinks: Haiku, Sonnet or Opus | Sonnet |
 | Speech to text | The speech to text of the bridge: `parakeet-v3`, `parakeet`, `apple`, `whisper`, or a cloud model with its key in `.env`, such as `deepgram` | `parakeet-v3` |
 | Kokoro files | The folder with `kokoro-v1.0.onnx` and `voices-v1.0.bin` | `~/.local/share/kokoro` |
 
 The rows are in `settings.json` of this folder. The bridge gives each
-value to the bot as a variable: `PIPECAT_VOICE`, `PIPECAT_BRAIN`,
-`PIPECAT_STT` and `PIPECAT_KOKORO_DIR`. A line with that name in `~/.config/yonder/.env`
+value to the bot as a variable: `PIPECAT_VOICE`, `PIPECAT_TTS`,
+`PIPECAT_BRAIN`, `PIPECAT_STT` and `PIPECAT_KOKORO_DIR`. A line with that name in `~/.config/yonder/.env`
 also works, and the row of the Settings wins.
 
 An install from before the page has no rows. Tap Update on the page.
