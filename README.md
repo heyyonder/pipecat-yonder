@@ -7,7 +7,7 @@ computer:
 
 ```
 the microphone of the phone -> the Yonder bridge -> this bot:
-    Silero VAD and Smart Turn v3 -> speech to text (/dictate of the bridge)
+    Silero VAD and Smart Turn v3 -> speech to text (/dictate of the bridge, streamed)
     -> the brain of Yonder (/brain of the bridge, with the tools of Yonder)
     -> Kokoro -> the bridge -> the speaker of the phone
 ```
@@ -20,8 +20,15 @@ the microphone of the phone -> the Yonder bridge -> this bot:
   Sonnet or Opus.
 - **Speak:** Kokoro-82M on the CPU, with the model files of Yonder's Kokoro
   tool (`~/.local/share/kokoro`). With no files, Pipecat downloads them.
+- **Hear fast:** the sound of a turn goes to `/dictate` in parts of 100 ms
+  while you talk, so the text is ready about 0.3 s after you stop. A cloud
+  model such as Deepgram reads a stream at the speed of speech, so a turn
+  sent whole at the end waited as long as the turn itself.
 - **Turns:** Silero VAD starts a turn, and Smart Turn v3 decides from the
   sound when you finished. Talk over the bot to stop it.
+- **Music and noise:** music can keep the VAD on "speaking", so Smart Turn
+  never runs. When a turn has words and no new word comes for 2 s while
+  the VAD still hears sound, the turn ends with those words.
 - **News:** a note of Yonder, such as "Agent 12 needs your attention",
   waits for a natural pause. The bot never speaks over you.
 
@@ -56,6 +63,14 @@ also works, and the row of the Settings wins.
 
 An install from before the page has no rows. Tap Update on the page.
 
+These settings have no row. Put them in `~/.config/yonder/.env`:
+
+| Line | What it does | Default |
+|---|---|---|
+| `PIPECAT_CAPTURE=1` | Records each call for a review, in `~/.config/yonder/pipecat-captures/<time>-<call>/`: `mic.wav`, the sound that the bot hears, and `events.jsonl`, each VAD, Smart Turn, transcript and bot event with its time. `reply` is the time from the end of your turn to the first sound of the bot. The 30 newest calls stay. Nothing leaves the computer. | off |
+| `PIPECAT_STALL=2.0` | The seconds with no new word, while the VAD still hears sound, after which a turn ends. `0` turns it off. | `2.0` |
+| `PIPECAT_VAD_CONFIDENCE`, `PIPECAT_VAD_MIN_VOLUME`, `PIPECAT_VAD_START_SECS`, `PIPECAT_VAD_STOP_SECS` | The Silero VAD. A higher confidence or minimum volume hears less of the room, and also less of a soft voice. | Pipecat: 0.7, 0.6, 0.2, 0.2 |
+
 The log of the bot is `~/.config/yonder/pipecat.log`.
 
 ## Change it
@@ -86,6 +101,10 @@ agents of Yonder know how to change the bot.
 - The bridge runs one call at a time, as it runs one brain.
 - The phone sends the sound in HTTP requests, also through the relay. The
   delay through the relay is not measured.
+- Pipecat has no noise filter here. Krisp VIVA and ai-coustics need a
+  key, and a filter before Deepgram can cost words.
+- Music with words: the speech to text can hear the words of a song as
+  new words, and then the turn waits for the song to pause.
 - Pipecat has no echo cancellation on the server. The phone uses the echo
   cancellation of the call, and while the bot speaks, a soft frame of the
   microphone goes as silence.

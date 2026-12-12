@@ -14,3 +14,4 @@ The bot is `bot.py` in the folder of this plugin (`${CLAUDE_PLUGIN_ROOT}`). The 
 - After a change of `pyproject.toml`, run `uv lock` and `uv sync --project ${CLAUDE_PLUGIN_ROOT}`.
 - The log is `~/.config/yonder/pipecat.log`. It shows `Heard:` for each turn of the user and `Brain text:` for each answer.
 - To check a change in a real call, run `bun bridge/voice-plugin-check.ts` in a checkout of Yonder.
+- To review the turns of a call, put `PIPECAT_CAPTURE=1` in `~/.config/yonder/.env`. Each call then writes `mic.wav` and `events.jsonl` to `~/.config/yonder/pipecat-captures/<time>-<call>/`. Read them with Python; never play the sound aloud.
